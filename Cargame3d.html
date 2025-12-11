@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Neon City: Rogue Streets</title>
+    <meta name="viewport" content="width=device-width, user-scalable=no, minimum-scale=1.0, maximum-scale=1.0">
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', sans-serif; user-select: none; }
+        
+        /* UI OVERLAY */
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none; display: flex; flex-direction: column; justify-content: space-between;
+        }
+
+        /* MENU */
+        #menu {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(10, 12, 16, 0.98);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            z-index: 100; pointer-events: auto;
+        }
+        h1 { color: #fff; font-size: 4rem; margin-bottom: 0; text-shadow: 0 0 20px #00ffff; text-transform: uppercase; font-style: italic; }
+        p { color: #888; margin-bottom: 30px; letter-spacing: 2px; }
+
+        .car-grid {
+            display: grid; grid-template-columns: repeat(5, 1fr); gap: 15px;
+            max-width: 900px; padding: 20px; background: #1a1a1a; border-radius: 10px; border: 1px solid #333;
+        }
+        .car-card {
+            background: #222; padding: 10px; border-radius: 5px; cursor: pointer;
+            text-align: center; color: white; border: 2px solid transparent; transition: 0.2s;
+        }
+        .car-card:hover { border-color: #00ffff; background: #333; transform: translateY(-5px); }
+        .car-color-box { width: 100%; height: 40px; border-radius: 3px; margin-bottom: 5px; box-shadow: inset 0 0 10px rgba(0,0,0,0.5); }
+
+        /* HUD */
+        #hud { display: none; width: 100%; height: 100%; position: relative; }
+        .hud-top { display: flex; justify-content: space-between; padding: 20px; }
+        .hud-bottom { position: absolute; bottom: 30px; width: 100%; text-align: center; }
+        
+        .stat-box { background: rgba(0,0,0,0.6); padding: 10px 20px; border-radius: 8px; color: white; border-left: 4px solid #00ffff; }
+        .hp-bar-bg { width: 200px; height: 15px; background: #333; margin-top: 5px; }
+        .hp-bar-fill { width: 100%; height: 100%; background: #00ff00; transition: width 0.2s; }
+        
+        #action-msg {
+            display: inline-block; background: rgba(0,0,0,0.8); color: white; 
+            padding: 10px 30px; border-radius: 30px; font-weight: bold; font-size: 1.5rem;
+            display: none; border: 1px solid rgba(255,255,255,0.3);
+        }
+
+        .controls { position: absolute; bottom: 20px; right: 20px; color: #555; text-align: right; font-size: 0.8rem; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="menu">
+        <h1>Neon Rogue</h1>
+        <p>SELECT VEHICLE TO START</p>
+        <div class="car-grid" id="carList"></div>
+    </div>
+
+    <div id="ui-layer">
+        <div id="hud">
+            <div class="hud-top">
+                <div class="stat-box">
+                    <div>PLAYER HP</div>
+                    <div class="hp-bar-bg"><div id="hpBar" class="hp-bar-fill"></div></div>
+                </div>
+                <div class="stat-box" style="border-left-color: #ffcc00;">
+                    <div style="font-size: 1.5rem; font-weight: bold;">$<span id="scoreVal">0</span></div>
+                </div>
+            </div>
+            <div class="hud-bottom">
+                <div id="action-msg">PRESS [F] TO STEAL</div>
+            </div>
+            <div class="controls">WASD: Move | G: Enter/Exit | F: Action | SPACE: Brake</div>
+        </div>
+    </div>
+
+<script>
+    // --- CONFIGURATION ---
+    const CAR_Types = [
+        { name: "Interceptor", color: 0x111111, speed: 110, hp: 200 },
+        { name: "Crimson",     color: 0xaa0000, speed: 120, hp: 100 },
+        { name: "Cobalt",      color: 0x0055ff, speed: 100, hp: 120 },
+        { name: "Taxi",        color: 0xffcc00, speed: 90, hp: 150 },
+        { name: "Lime Sport",  color: 0x00ff00, speed: 130, hp: 80 },
+        { name: "Whiteout",    color: 0xffffff, speed: 95, hp: 110 },
+        { name: "Rustbucket",  color: 0x8B4513, speed: 70, hp: 300 },
+        { name: "Midnight",    color: 0x220055, speed: 115, hp: 90 },
+        { name: "Steel",       color: 0x777777, speed: 85, hp: 180 },
+        { name: "Hot Pink",    color: 0xff00aa, speed: 125, hp: 70 }
+    ];
+
+    // --- ENGINE VARS ---
+    let scene, camera, renderer, clock;
+    let gameState = 'MENU'; 
+    let score = 0;
+    
+    // Inputs
+    const input = { w:0, a:0, s:0, d:0, space:false };
+
+    // Game Objects
+    const world = {
+        cars: [],
+        peds: [],
+        buildings: [],
+        particles: []
+    };
+
+    let player = {
+        mesh: null,
+        vehicle: null,
+        hp: 100,
+        maxHp: 100,
+        isDead: false
+    };
+
+    // --- INITIALIZATION ---
+    window.onload = init;
+
+    function init() {
+        // Scene
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x050510);
+        scene.fog = new THREE.FogExp2(0x050510, 0.0025);
+
+        // Camera
+        camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 50, -50);
+
+        // Renderer
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        document.body.appendChild(renderer.domElement);
+
+        // Lights
+        const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.6);
+        scene.add(hemi);
+        const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+        sun.position.set(100, 200, 50);
+        sun.castShadow = true;
+        sun.shadow.mapSize.set(2048, 2048);
+        sun.shadow.camera.top = 200; sun.shadow.camera.bottom = -200;
+        sun.shadow.camera.left = -200; sun.shadow.camera.right = 200;
+        scene.add(sun);
+
+        // Map Gen
+        generateCity();
+
+        // Setup UI
+        const grid = document.getElementById('carList');
+        CAR_Types.forEach((c, i) => {
+            const div = document.createElement('div');
+            div.className = 'car-card';
+            const hex = '#' + c.color.toString(16).padStart(6,'0');
+            div.innerHTML = `<div class="car-color-box" style="background:${hex}"></div><b>${c.name}</b>`;
+            div.onclick = () => startGame(i);
+            grid.appendChild(div);
+        });
+
+        // Listeners
+        window.addEventListener('resize', onResize);
+        window.addEventListener('keydown', onKeyDown);
+        window.addEventListener('keyup', onKeyUp);
+
+        clock = new THREE.Clock();
+        animate();
+    }
+
+    function startGame(carIdx) {
+        document.getElementById('menu').style.display = 'none';
+        document.getElementById('hud').style.display = 'block';
+        gameState = 'PLAY';
+
+        // Clear existing dynamic objects if any
+        world.cars.forEach(c => scene.remove(c.mesh));
+        world.peds.forEach(p => scene.remove(p.mesh));
+        world.cars = []; world.peds = [];
+
+        // Spawn Player
+        player.mesh = createHumanMesh(0x00ff00);
+        scene.add(player.mesh);
+        
+        // Spawn Player Car
+        const pCar = new Car(0, 0, CAR_Types[carIdx]);
+        world.cars.push(pCar);
+        
+        // Enter Car Immediately
+        enterCar(pCar);
+
+        // Spawn Traffic & Peds
+        for(let i=0; i<30; i++) spawnTraffic();
+        for(let i=0; i<40; i++) spawnPedestrian();
+    }
+
+    // --- GAME LOOP ---
+    function animate() {
+        requestAnimationFrame(animate);
+        const dt = Math.min(clock.getDelta(), 0.1);
+
+        if(gameState === 'PLAY') {
+            // Player Logic
+            if (!player.isDead) {
+                if (player.vehicle) {
+                    player.mesh.position.copy(player.vehicle.mesh.position);
+                    player.vehicle.input = input; // Pass control to car
+                } else {
+                    updatePlayerMovement(dt);
+                }
+            }
+
+            // Entities Update
+            world.cars.forEach(c => c.update(dt));
+            world.peds.forEach(p => p.update(dt));
+            updateParticles(dt);
+
+            // Camera
+            updateCamera();
+            
+            // UI Prompts
+            checkInteractions();
+            
+            // Clean up
+            world.cars = world.cars.filter(c => !c.dead);
+            world.peds = world.peds.filter(p => !p.dead);
+        }
+
+        renderer.render(scene, camera);
+    }
+
+    // --- LOGIC: PLAYER ON FOOT ---
+    function updatePlayerMovement(dt) {
+        const speed = 8;
+        const turnSpeed = 10;
+        
+        // Get Camera Directions flat on Y axis
+        const camFwd = new THREE.Vector3(); camera.getWorldDirection(camFwd); camFwd.y=0; camFwd.normalize();
+        const camRight = new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0), camFwd).normalize();
+
+        const moveDir = new THREE.Vector3();
+        if(input.w) moveDir.add(camFwd);
+        if(input.s) moveDir.sub(camFwd);
+        if(input.d) moveDir.add(camRight);
+        if(input.a) moveDir.sub(camRight);
+
+        if(moveDir.lengthSq() > 0) {
+            moveDir.normalize();
+            player.mesh.position.addScaledVector(moveDir, speed * dt);
+            
+            // Smooth Rotation
+            const targetRot = Math.atan2(moveDir.x, moveDir.z);
+            let rotDiff = targetRot - player.mesh.rotation.y;
+            // Normalize angle
+            while(rotDiff > Math.PI) rotDiff -= Math.PI*2;
+            while(rotDiff < -Math.PI) rotDiff += Math.PI*2;
+            player.mesh.rotation.y += rotDiff * turnSpeed * dt;
+
+            // Simple Leg Animation
+            player.mesh.getObjectByName("LegL").rotation.x = Math.sin(clock.elapsedTime * 15) * 0.5;
+            player.mesh.getObjectByName("LegR").rotation.x = -Math.sin(clock.elapsedTime * 15) * 0.5;
+        } else {
+            player.mesh.getObjectByName("LegL").rotation.x = 0;
+            player.mesh.getObjectByName("LegR").rotation.x = 0;
+        }
+
+        // Gravity / Ground constraint
+        player.mesh.position.y = 0; 
+        
+        checkBuildingCollision(player.mesh, 0.5);
+    }
+
+    function enterCar(car) {
+        if(car.driver && car.driver !== player) {
+            // Eject NPC
+            const npc = car.driver;
+            exitVehicleForEntity(npc, car);
+            npc.state = 'AGGRO'; // Get mad
+            npc.target = player; // Chase player
+            addScore(50);
+        }
+        
+        player.vehicle = car;
+        car.driver = player;
+        player.mesh.visible = false;
+        car.isPlayer = true;
+    }
+
+    function exitPlayerCar() {
+        if(!player.vehicle) return;
+        
+        const car = player.vehicle;
+        
+        // Calculate safe exit spot (left side)
+        const offset = new THREE.Vector3(3, 0, 0).applyAxisAngle(new THREE.Vector3(0,1,0), car.angle);
+        player.mesh.position.copy(car.mesh.position).add(offset);
+        player.mesh.rotation.y = car.angle;
+        
+        player.mesh.visible = true;
+        player.vehicle = null;
+        car.driver = null;
+        car.isPlayer = false;
+        
+        // Reset Inputs for the car so it stops
+        car.input = { w:0, a:0, s:0, d:0, space: true }; 
+    }
+
+    function exitVehicleForEntity(entity, car) {
+        const offset = new THREE.Vector3(-3, 0, 0).applyAxisAngle(new THREE.Vector3(0,1,0), car.angle);
+        entity.mesh.position.copy(car.mesh.position).add(offset);
+        entity.mesh.visible = true;
+        entity.inCar = null;
+        car.driver = null;
+    }
+
+    function handleAction() {
+        if(player.vehicle) return; // Cannot act inside car
+
+        const car = getClosest(world.cars, player.mesh.position, 4);
+        const ped = getClosest(world.peds, player.mesh.position, 3);
+
+        if(car) {
+            enterCar(car);
+        } else if (ped) {
+            // Fight
+            player.mesh.rotation.y = Math.atan2(ped.mesh.position.x - player.mesh.position.x, ped.mesh.position.z - player.mesh.position.z);
+            // Punch Anim
+            player.mesh.position.addScaledVector(player.mesh.getWorldDirection(new THREE.Vector3()), 0.5);
+            setTimeout(()=> player.mesh.position.addScaledVector(player.mesh.getWorldDirection(new THREE.Vector3()), -0.5), 100);
+            
+            ped.takeDamage(25);
+            ped.state = 'AGGRO';
+            ped.target = player;
+            spawnParticles(ped.mesh.position, 0xff0000, 5);
+        }
+    }
+
+    // --- CLASSES ---
+
+    class Car {
+        constructor(x, z, type) {
+            this.type = type;
+            this.hp = type.hp;
+            this.dead = false;
+            this.isPlayer = false;
+            this.driver = null;
+            this.input = { w:0, a:0, s:0, d:0, space:false };
+            
+            this.speed = 0;
+            this.angle = Math.random() * Math.PI * 2;
+            this.velocity = new THREE.Vector3();
+
+            // Mesh
+            this.mesh = new THREE.Group();
+            this.mesh.position.set(x, 1, z);
+            this.mesh.rotation.y = this.angle;
+            
+            // Car Body
+            const mat = new THREE.MeshStandardMaterial({color: type.color, roughness: 0.2, metalness: 0.6});
+            const body = new THREE.Mesh(new THREE.BoxGeometry(3.5, 1.5, 7), mat);
+            body.position.y = 0.75; body.castShadow = true;
+            this.mesh.add(body);
+            
+            const cab = new THREE.Mesh(new THREE.BoxGeometry(3, 1, 4), new THREE.MeshStandardMaterial({color: 0x111111}));
+            cab.position.set(0, 2, -0.5);
+            this.mesh.add(cab);
+            
+            // Wheels
+            const wGeo = new THREE.CylinderGeometry(0.7,0.7,0.4,12); wGeo.rotateZ(Math.PI/2);
+            const wMat = new THREE.MeshStandardMaterial({color: 0x222222});
+            const wheels = [
+                {x:1.8, z:2.5}, {x:-1.8, z:2.5}, {x:1.8, z:-2.5}, {x:-1.8, z:-2.5}
+            ];
+            wheels.forEach(pos => {
+                const w = new THREE.Mesh(wGeo, wMat);
+                w.position.set(pos.x, 0.7, pos.z);
+                this.mesh.add(w);
+            });
+
+            scene.add(this.mesh);
+        }
+
+        update(dt) {
+            if(this.dead) return;
+
+            // Physics Stats
+            const accelRate = 40;
+            const turnRate = 2.5;
+            const drag = 0.96;
+
+            let throttle = this.input.w - this.input.s;
+            let steer = this.input.a - this.input.d;
+
+            if(!this.driver) throttle = 0; // Coast if empty
+            if(this.driver && !this.isPlayer) {
+                // AI Logic
+                throttle = 0.6; // Cruise
+                steer = 0;
+                
+                // Obstacle Avoidance
+                const fwd = new THREE.Vector3(Math.sin(this.angle), 0, Math.cos(this.angle));
+                const lookPos = this.mesh.position.clone().add(fwd.multiplyScalar(15));
+                if(checkBuildingOverlap(lookPos.x, lookPos.z, 2)) {
+                    this.angle += turnRate * dt; // Turn Right
+                    throttle = 0.2;
+                }
+            }
+
+            // Apply Throttle
+            if(this.input.space) {
+                this.speed *= 0.92; // Brake
+            } else {
+                this.speed += throttle * accelRate * dt;
+                this.speed *= drag;
+            }
+
+            // Cap Speed
+            const max = this.type.speed * 0.4;
+            if(this.speed > max) this.speed = max;
+            if(this.speed < -max/2) this.speed = -max/2;
+
+            // Turn
+            if(Math.abs(this.speed) > 1) {
+                const dir = this.speed > 0 ? 1 : -1;
+                this.angle += steer * turnRate * dt * dir;
+            }
+
+            // Move
+            this.mesh.rotation.y = this.angle;
+            this.velocity.set(Math.sin(this.angle)*this.speed, 0, Math.cos(this.angle)*this.speed);
+            
+            // Gravity (if launched)
+            if(this.mesh.position.y > 1) {
+                this.velocity.y -= 30 * dt;
+                this.mesh.position.y += this.velocity.y * dt;
+            } else {
+                this.mesh.position.y = 1;
+                this.velocity.y = 0;
+            }
+            
+            this.mesh.position.x += this.velocity.x * dt;
+            this.mesh.position.z += this.velocity.z * dt;
+
+            // Collisions
+            checkBuildingCollision(this.mesh, 3);
+            this.checkCarHits();
+        }
+
+        checkCarHits() {
+            world.cars.forEach(other => {
+                if(other === this) return;
+                const dist = this.mesh.position.distanceTo(other.mesh.position);
+                if(dist < 5) {
+                    // Bounce
+                    const push = this.mesh.position.clone().sub(other.mesh.position).normalize();
+                    this.mesh.position.add(push);
+                    this.speed *= -0.5;
+                    other.speed *= -0.5;
+                    
+                    const dmg = (Math.abs(this.speed) + Math.abs(other.speed)) * 0.5;
+                    this.takeDamage(dmg);
+                    other.takeDamage(dmg);
+                    spawnParticles(this.mesh.position.clone().lerp(other.mesh.position, 0.5), 0xffaa00, 10);
+                }
+            });
+        }
+
+        takeDamage(amt) {
+            this.hp -= amt;
+            if(this.isPlayer) updateHP(this.hp, this.type.hp);
+            if(this.hp <= 0) this.explode();
+        }
+
+        explode() {
+            this.dead = true;
+            spawnParticles(this.mesh.position, 0xff4400, 50);
+            scene.remove(this.mesh);
+            
+            // Wreck
+            const wreck = new THREE.Mesh(new THREE.BoxGeometry(3, 1, 6), new THREE.MeshStandardMaterial({color:0x222222}));
+            wreck.position.copy(this.mesh.position);
+            scene.add(wreck);
+            
+            if(this.driver) {
+                if(this.driver === player) {
+                    player.hp = 0; updateHP(0, 100);
+                    handleDeath();
+                } else {
+                    this.driver.die();
+                }
+            }
+        }
+    }
+
+    class Pedestrian {
+        constructor(x, z) {
+            this.mesh = createHumanMesh(0xffffff * Math.random());
+            this.mesh.position.set(x, 0, z);
+            scene.add(this.mesh);
+            
+            this.state = Math.random() < 0.2 ? 'AGGRO' : 'WANDER'; // 20% chance to start rogue
+            this.target = null;
+            this.hp = 100;
+            this.dead = false;
+            this.inCar = null;
+            this.attackTimer = 0;
+            
+            // If rogue at start, target player immediately
+            if(this.state === 'AGGRO') this.target = player;
+        }
+
+        update(dt) {
+            if(this.dead || this.inCar) {
+                if(this.inCar) this.mesh.position.copy(this.inCar.mesh.position);
+                return;
+            }
+
+            const speed = this.state === 'AGGRO' ? 6 : 3;
+            let moveDir = new THREE.Vector3();
+
+            if (this.state === 'WANDER') {
+                this.mesh.translateZ(speed * dt);
+                if(Math.random() < 0.02) this.mesh.rotation.y += (Math.random()-0.5)*2;
+                
+                // Avoid buildings simple raycast
+                if(checkBuildingOverlap(this.mesh.position.x, this.mesh.position.z, 2)) {
+                    this.mesh.rotation.y += Math.PI;
+                    this.mesh.translateZ(1);
+                }
+            } 
+            else if (this.state === 'AGGRO') {
+                const tPos = player.vehicle ? player.vehicle.mesh.position : player.mesh.position;
+                const dist = this.mesh.position.distanceTo(tPos);
+
+                if (dist > 200) {
+                    this.state = 'WANDER'; // Give up
+                } else if (dist > 2) {
+                    // Chase
+                    this.mesh.lookAt(tPos.x, 0, tPos.z);
+                    this.mesh.translateZ(speed * dt);
+                } else {
+                    // Attack
+                    if (this.attackTimer <= 0) {
+                        this.attackTimer = 1.0;
+                        if(player.vehicle) {
+                            player.vehicle.takeDamage(5);
+                        } else {
+                            player.hp -= 10;
+                            updateHP(player.hp, player.maxHp);
+                            spawnParticles(player.mesh.position, 0xff0000, 5);
+                            if(player.hp <= 0) handleDeath();
+                        }
+                        // Attack visual
+                        this.mesh.translateZ(0.5);
+                        setTimeout(() => this.mesh.translateZ(-0.5), 100);
+                    }
+                }
+            }
+            
+            if(this.attackTimer > 0) this.attackTimer -= dt;
+
+            // Simple Physics
+            this.mesh.position.y = 0;
+            checkBuildingCollision(this.mesh, 0.5);
+        }
+
+        takeDamage(amt) {
+            this.hp -= amt;
+            this.state = 'AGGRO'; // Fight back
+            this.target = player;
+            if(this.hp <= 0) this.die();
+        }
+
+        die() {
+            this.dead = true;
+            this.mesh.rotation.x = -Math.PI/2; // Fall
+            this.mesh.position.y = 0.5;
+            addScore(100);
+            setTimeout(() => {
+                scene.remove(this.mesh);
+            }, 3000);
+        }
+    }
+
+    // --- HELPERS ---
+
+    function createHumanMesh(color) {
+        const group = new THREE.Group();
+        const body = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.2, 0.4), new THREE.MeshStandardMaterial({color: color}));
+        body.position.y = 1.2; body.castShadow = true;
+        
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), new THREE.MeshStandardMaterial({color: 0xffccaa}));
+        head.position.y = 2.0;
+
+        const legGeo = new THREE.BoxGeometry(0.2, 0.6, 0.2);
+        const legL = new THREE.Mesh(legGeo, new THREE.MeshStandardMaterial({color:0x222222}));
+        legL.position.set(-0.2, 0.3, 0); legL.name = "LegL";
+        
+        const legR = new THREE.Mesh(legGeo, new THREE.MeshStandardMaterial({color:0x222222}));
+        legR.position.set(0.2, 0.3, 0); legR.name = "LegR";
+
+        group.add(body, head, legL, legR);
+        return group;
+    }
+
+    function generateCity() {
+        const roadWidth = 40;
+        const blockSize = 80;
+        const mapSize = 10; // 10x10 blocks
+
+        const geo = new THREE.BoxGeometry(1,1,1);
+        const mat = new THREE.MeshStandardMaterial({color: 0x1a1a20});
+        const winMat = new THREE.MeshBasicMaterial({color: 0xffaa00});
+
+        // Floor
+        const floor = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000), new THREE.MeshStandardMaterial({color: 0x111111}));
+        floor.rotation.x = -Math.PI/2;
+        floor.receiveShadow = true;
+        scene.add(floor);
+
+        for (let x = -mapSize; x <= mapSize; x++) {
+            for (let z = -mapSize; z <= mapSize; z++) {
+                // Determine position based on grid
+                const px = x * (blockSize + roadWidth);
+                const pz = z * (blockSize + roadWidth);
+
+                // Create a Building Block
+                const w = blockSize - 10;
+                const d = blockSize - 10;
+                const h = 20 + Math.random() * 80;
+
+                const b = new THREE.Mesh(geo, mat);
+                b.position.set(px, h/2, pz);
+                b.scale.set(w, h, d);
+                b.castShadow = true;
+                b.receiveShadow = true;
+                scene.add(b);
+
+                // Add collision data
+                world.buildings.push({x: px, z: pz, w, d, h});
+
+                // Simple Windows
+                if(Math.random()>0.3) {
+                    const wins = new THREE.Mesh(new THREE.BoxGeometry(w+0.5, h*0.8, d+0.5), new THREE.MeshStandardMaterial({color: 0x000, emissive: 0x5555ff, emissiveIntensity: 0.5, transparent:true, opacity:0.8}));
+                    wins.position.set(px, h/2, pz);
+                    scene.add(wins);
+                }
+            }
+        }
+    }
+
+    function spawnTraffic() {
+        const p = getValidSpawn();
+        const c = new Car(p.x, p.z, CAR_Types[Math.floor(Math.random()*CAR_Types.length)]);
+        // Add NPC Driver
+        const driver = new Pedestrian(0,0);
+        driver.inCar = c;
+        driver.mesh.visible = false;
+        c.driver = driver;
+        
+        world.cars.push(c);
+        world.peds.push(driver);
+    }
+
+    function spawnPedestrian() {
+        const p = getValidSpawn();
+        world.peds.push(new Pedestrian(p.x, p.z));
+    }
+
+    function getValidSpawn() {
+        // Find a spot on the road (between buildings)
+        // Since we use a grid, roads are at specific intervals
+        // Roughly: x % (blockSize+roadWidth) approx blockSize/2
+        let x, z, valid=false;
+        while(!valid) {
+            x = (Math.random()-0.5)*1000;
+            z = (Math.random()-0.5)*1000;
+            if(!checkBuildingOverlap(x, z, 5)) valid = true;
+        }
+        return {x, z};
+    }
+
+    function checkBuildingOverlap(x, z, r) {
+        for(let b of world.buildings) {
+            if(Math.abs(x - b.x) < (b.w/2 + r) && Math.abs(z - b.z) < (b.d/2 + r)) return true;
+        }
+        return false;
+    }
+
+    function checkBuildingCollision(mesh, r) {
+        world.buildings.forEach(b => {
+            const dx = mesh.position.x - b.x;
+            const dz = mesh.position.z - b.z;
+            const limitW = b.w/2 + r;
+            const limitD = b.d/2 + r;
+
+            if(Math.abs(dx) < limitW && Math.abs(dz) < limitD) {
+                // Push out
+                const penX = limitW - Math.abs(dx);
+                const penZ = limitD - Math.abs(dz);
+                
+                if(penX < penZ) {
+                    mesh.position.x += dx > 0 ? penX : -penX;
+                } else {
+                    mesh.position.z += dz > 0 ? penZ : -penZ;
+                }
+            }
+        });
+    }
+
+    function updateCamera() {
+        let target;
+        if(player.vehicle) target = player.vehicle.mesh;
+        else target = player.mesh;
+
+        if(!target) return;
+
+        const offset = new THREE.Vector3(0, 20, -25);
+        if(player.vehicle) {
+            offset.applyAxisAngle(new THREE.Vector3(0,1,0), player.vehicle.angle);
+        } else {
+            // Static offset for walking
+            offset.set(0, 30, -20);
+        }
+        
+        const dest = target.position.clone().add(offset);
+        camera.position.lerp(dest, 0.1);
+        camera.lookAt(target.position);
+    }
+
+    // --- UTILS ---
+    function onKeyDown(e) {
+        if(player.isDead) return;
+        const k = e.key.toLowerCase();
+        if(k==='w') input.w=1;
+        if(k==='s') input.s=1;
+        if(k==='a') input.a=1;
+        if(k==='d') input.d=1;
+        if(e.code==='Space') input.space=true;
+        
+        if(k==='g') {
+            if(player.vehicle) exitPlayerCar();
+        }
+        if(k==='f') handleAction();
+    }
+    function onKeyUp(e) {
+        const k = e.key.toLowerCase();
+        if(k==='w') input.w=0;
+        if(k==='s') input.s=0;
+        if(k==='a') input.a=0;
+        if(k==='d') input.d=0;
+        if(e.code==='Space') input.space=false;
+    }
+    function onResize() {
+        camera.aspect = window.innerWidth/window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    function spawnParticles(pos, col, n) {
+        const geo = new THREE.BoxGeometry(0.5,0.5,0.5);
+        const mat = new THREE.MeshBasicMaterial({color:col});
+        for(let i=0; i<n; i++) {
+            const m = new THREE.Mesh(geo, mat);
+            m.position.copy(pos);
+            m.position.x += (Math.random()-0.5)*2;
+            m.position.y += Math.random()*2;
+            m.position.z += (Math.random()-0.5)*2;
+            scene.add(m);
+            world.particles.push({
+                mesh: m, 
+                vel: new THREE.Vector3((Math.random()-0.5)*10, Math.random()*10, (Math.random()-0.5)*10),
+                life: 1.0
+            });
+        }
+    }
+    function updateParticles(dt) {
+        for(let i=world.particles.length-1; i>=0; i--) {
+            const p = world.particles[i];
+            p.life -= dt;
+            p.mesh.position.addScaledVector(p.vel, dt);
+            p.mesh.scale.setScalar(p.life);
+            if(p.life<=0) {
+                scene.remove(p.mesh);
+                world.particles.splice(i,1);
+            }
+        }
+    }
+    function getClosest(list, pos, rad) {
+        let best=null, minDist=rad;
+        for(let o of list) {
+            if(o === player.vehicle || o === player) continue;
+            const d = pos.distanceTo(o.mesh.position);
+            if(d<minDist) { minDist=d; best=o; }
+        }
+        return best;
+    }
+    function checkInteractions() {
+        if(player.vehicle || player.isDead) {
+            document.getElementById('action-msg').style.display='none';
+            return;
+        }
+        const car = getClosest(world.cars, player.mesh.position, 5);
+        const ped = getClosest(world.peds, player.mesh.position, 4);
+        const ui = document.getElementById('action-msg');
+        
+        if(car && car.driver) {
+            ui.style.display='inline-block'; ui.innerText="[F] CARJACK"; ui.style.borderColor='red';
+        } else if (car) {
+            ui.style.display='inline-block'; ui.innerText="[F] DRIVE"; ui.style.borderColor='white';
+        } else if (ped) {
+            ui.style.display='inline-block'; ui.innerText="[F] FIGHT"; ui.style.borderColor='red';
+        } else {
+            ui.style.display='none';
+        }
+    }
+    function updateHP(curr, max) {
+        const pct = Math.max(0, (curr/max)*100);
+        document.getElementById('hpBar').style.width = pct + "%";
+        if(pct<30) document.getElementById('hpBar').style.background='red';
+    }
+    function addScore(n) {
+        score += n;
+        document.getElementById('scoreVal').innerText = score;
+    }
+    function handleDeath() {
+        player.isDead = true;
+        document.getElementById('action-msg').style.display = 'inline-block';
+        document.getElementById('action-msg').innerText = "WASTED";
+        document.getElementById('action-msg').style.background = 'red';
+        player.mesh.rotation.x = -Math.PI/2;
+    }
+
+</script>
+</body>
+</html>
